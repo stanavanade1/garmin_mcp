@@ -15,9 +15,9 @@ ENV PYTHONUNBUFFERED=1 \
     UV_SYSTEM_PYTHON=1
 
 # Pin garmin_mcp to a commit once you're happy with a version, e.g.
-# git+https://github.com/Taxuspt/garmin_mcp@<commit-sha>
+# git+https://github.com/stanavanade1/garmin_mcp@<commit-sha>
 RUN uv pip install \
-    "git+https://github.com/Taxuspt/garmin_mcp" \
+    "git+https://github.com/stanavanade1/garmin_mcp" \
     "fastmcp>=3.4,<4"
 
 COPY proxy.py start.sh ./
