@@ -44,6 +44,39 @@ class GoogleAllowlistMiddleware(Middleware):
             )
         return await call_next(context)
 
+        # Workaround: claude.ai's edge (Cloudflare) 403s CIMD fetches from
+# datacenter IPs, so FastMCP can't retrieve Claude's client metadata.
+# Try the live fetch first; fall back to a pinned copy of the public
+# document (https://claude.ai/oauth/mcp-oauth-client-metadata).
+import fastmcp.server.auth.cimd as _cimd
+
+_CLAUDE_CIMD_URL = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+_CLAUDE_CIMD_DOC = {
+    "client_id": _CLAUDE_CIMD_URL,
+    "client_name": "Claude",
+    "client_uri": "https://claude.ai",
+    "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+    "grant_types": [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ],
+    "response_types": ["code"],
+    "token_endpoint_auth_method": "none",
+}
+
+_orig_cimd_fetch = _cimd.CIMDFetcher.fetch
+
+async def _cimd_fetch_with_fallback(self, client_id_url):
+    if client_id_url == _CLAUDE_CIMD_URL:
+        try:
+            return await _orig_cimd_fetch(self, client_id_url)
+        except (_cimd.CIMDFetchError, _cimd.CIMDValidationError):
+            return _cimd.CIMDDocument.model_validate(_CLAUDE_CIMD_DOC)
+    return await _orig_cimd_fetch(self, client_id_url)
+
+_cimd.CIMDFetcher.fetch = _cimd_fetch_with_fallback
+
 
 auth = GoogleProvider(
     client_id=os.environ["GOOGLE_CLIENT_ID"],
