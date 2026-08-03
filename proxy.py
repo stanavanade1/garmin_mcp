@@ -38,7 +38,7 @@ class GoogleAllowlistMiddleware(Middleware):
         claims = (token.claims or {}) if token is not None else {}
         email = (claims.get("email") or "").lower()
         verified = claims.get("email_verified")
-        if email not in ALLOWED_EMAILS or verified is False:
+        if email not in ALLOWED_EMAILS or verified is not True:
             raise PermissionError(
                 f"Google account '{email or 'unknown'}' is not authorized for this server"
             )
