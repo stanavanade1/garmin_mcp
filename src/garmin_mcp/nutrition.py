@@ -93,16 +93,18 @@ def register_tools(app):
         carbs_grams: Optional[int] = None,
         fat_grams: Optional[int] = None,
         protein_grams: Optional[int] = None,
+        target_date: Optional[str] = None,
+        auto_calorie_adjustment: Optional[bool] = None,
     ) -> str:
         """Update daily nutrition goals (calorie target and macronutrient targets).
 
         Reads the current settings for the date, applies the supplied overrides,
         and writes the merged result back.  Only the fields you provide are
-        changed; omitted fields keep their existing values.
+        changed; omitted fields keep their existing values.  The returned values
+        are read back from Garmin after the write, so they show what was stored.
 
-        Garmin stores macros as grams.  The calorie goal should match
-        4*carbs + 4*protein + 9*fat to within a small rounding margin — Garmin
-        accepts minor mismatches but will silently correct large discrepancies.
+        Garmin stores the goals as calorieGoal and macroGoals (carbs, fat,
+        protein, in grams).
 
         Args:
             date: Date in YYYY-MM-DD format (settings are typically set once and
@@ -111,31 +113,89 @@ def register_tools(app):
             carbs_grams: Daily carbohydrate target in grams
             fat_grams: Daily fat target in grams
             protein_grams: Daily protein target in grams
+            target_date: Optional new target date (YYYY-MM-DD) for the weight
+                  goal that this endpoint carries.  Garmin rejects the whole
+                  update unless the stored target date is after `date`, so pass
+                  this when the stored one has passed; must be after `date`.
+            auto_calorie_adjustment: Optional. False stops Garmin adding
+                  activity calories on top of the calorie goal; True turns
+                  that back on.
         """
-        if all(v is None for v in (calorie_goal, carbs_grams, fat_grams, protein_grams)):
-            return "No fields to update — supply at least one of calorie_goal, carbs_grams, fat_grams, protein_grams."
+        if all(
+            v is None
+            for v in (calorie_goal, carbs_grams, fat_grams, protein_grams, auto_calorie_adjustment)
+        ):
+            return (
+                "No fields to update — supply at least one of calorie_goal, carbs_grams, "
+                "fat_grams, protein_grams, auto_calorie_adjustment."
+            )
         try:
             url = f"/nutrition-service/settings/{date}"
             current = garmin_client.connectapi(url)
             if not current:
                 return f"Could not read current nutrition settings for {date} — cannot apply update."
+            payload = json.loads(json.dumps(current))
+
+            # The object carries the weight goal's targetDate; Garmin rejects the
+            # whole update unless it is after the day being written.
+            stored_target = payload.get("targetDate")
+            if target_date is not None:
+                if target_date <= date:
+                    return f"target_date ({target_date}) must be after date ({date})."
+                payload["targetDate"] = target_date
+            elif stored_target and str(stored_target) <= date:
+                return (
+                    f"Cannot update nutrition settings for {date}: the weight goal's targetDate "
+                    f"({stored_target}) is not after {date}, and Garmin rejects the update in that "
+                    f"case. Pass target_date=YYYY-MM-DD (after {date}) to move it as part of this update."
+                )
+
             if calorie_goal is not None:
-                current["activeDailyCalories"] = calorie_goal
-            if carbs_grams is not None:
-                current["activeDailyCarbohydrateGrams"] = carbs_grams
-            if fat_grams is not None:
-                current["activeDailyFatGrams"] = fat_grams
-            if protein_grams is not None:
-                current["activeDailyProteinGrams"] = protein_grams
-            resp = garmin_client.client.put("connectapi", url, json=current, api=True)
-            result = resp if resp else current
+                payload["calorieGoal"] = calorie_goal
+            macros = dict(payload.get("macroGoals") or {})
+            for key, value in (("carbs", carbs_grams), ("fat", fat_grams), ("protein", protein_grams)):
+                if value is not None:
+                    macros[key] = value
+            if macros:
+                payload["macroGoals"] = macros
+            if auto_calorie_adjustment is not None:
+                payload["autoCalorieAdjustment"] = auto_calorie_adjustment
+
+            # Garmin returns goalValue null for micronutrients that are not
+            # tracked, then rejects that same null on write.  First try a zero
+            # goal on those entries; if Garmin refuses that too, leave them out.
+            def micro_variant(drop):
+                body = json.loads(json.dumps(payload))
+                micro = body.get("micronutrientsSettings")
+                if isinstance(micro, dict) and isinstance(micro.get("micronutrients"), list):
+                    items = []
+                    for item in micro["micronutrients"]:
+                        if isinstance(item, dict) and item.get("goalValue") is None:
+                            if drop:
+                                continue
+                            item = dict(item, goalValue=0.0)
+                        items.append(item)
+                    micro["micronutrients"] = items
+                return body
+
+            try:
+                garmin_client.client.put("connectapi", url, json=micro_variant(False), api=True)
+            except Exception as first_error:
+                if "micronutrient" not in str(first_error):
+                    raise
+                garmin_client.client.put("connectapi", url, json=micro_variant(True), api=True)
+
+            stored = garmin_client.connectapi(url) or {}
+            stored_macros = stored.get("macroGoals") or {}
             return json.dumps({
                 "status": "updated",
                 "date": date,
-                "calorie_goal": result.get("activeDailyCalories"),
-                "carbs_grams": result.get("activeDailyCarbohydrateGrams"),
-                "fat_grams": result.get("activeDailyFatGrams"),
-                "protein_grams": result.get("activeDailyProteinGrams"),
+                "calorie_goal": stored.get("calorieGoal"),
+                "carbs_grams": stored_macros.get("carbs"),
+                "fat_grams": stored_macros.get("fat"),
+                "protein_grams": stored_macros.get("protein"),
+                "weight_goal_target_date": stored.get("targetDate"),
+                "auto_calorie_adjustment": stored.get("autoCalorieAdjustment"),
             }, indent=2)
         except Exception as e:
             return f"Error updating nutrition settings: {str(e)}"
