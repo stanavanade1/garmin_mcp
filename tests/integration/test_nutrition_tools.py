@@ -1069,3 +1069,72 @@ async def test_log_custom_food_defaults_to_garmin_source(app_with_nutrition, moc
     payload = mock_garmin_client.client.put.call_args[1]["json"]
     item = payload["foodLogItems"][0]
     assert item["source"] == "GARMIN"
+
+
+# Side-effect weigh-in cleanup: Garmin logs the plan's startingWeight as a
+# MANUAL weigh-in whenever the settings are written.
+
+_SETTINGS_WITH_WEIGHT = {
+    "calorieGoal": 2000,
+    "macroGoals": {"carbs": 250.0, "fat": 65.0, "protein": 120.0},
+    "targetDate": "2099-01-01",
+    "startingWeight": 69000,
+}
+
+_SCALE = {"samplePk": 1, "weight": 69529.0, "sourceType": "INDEX_SCALE"}
+_TYPED = {"samplePk": 2, "weight": 69000.0, "sourceType": "MANUAL"}
+_PHANTOM = {"samplePk": 3, "weight": 69000.0, "sourceType": "MANUAL"}
+_OTHER_NEW = {"samplePk": 4, "weight": 70200.0, "sourceType": "MANUAL"}
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_removes_side_effect_weigh_in(app_with_nutrition, mock_garmin_client):
+    """Only the new MANUAL entry equal to startingWeight is deleted."""
+    mock_garmin_client.connectapi.return_value = dict(_SETTINGS_WITH_WEIGHT)
+    mock_garmin_client.get_daily_weigh_ins.side_effect = [
+        {"dateWeightList": [_SCALE, _TYPED]},
+        {"dateWeightList": [_SCALE, _TYPED, _PHANTOM, _OTHER_NEW]},
+    ]
+
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1800}
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "updated"
+    assert data["side_effect_weigh_ins_removed"] == 1
+    mock_garmin_client.delete_weigh_in.assert_called_once_with(3, "2024-01-15")
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_no_side_effect_weigh_in(app_with_nutrition, mock_garmin_client):
+    """Nothing is deleted when the write created no weigh-in."""
+    mock_garmin_client.connectapi.return_value = dict(_SETTINGS_WITH_WEIGHT)
+    mock_garmin_client.get_daily_weigh_ins.side_effect = [
+        {"dateWeightList": [_SCALE, _TYPED]},
+        {"dateWeightList": [_SCALE, _TYPED]},
+    ]
+
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1800}
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["side_effect_weigh_ins_removed"] == 0
+    mock_garmin_client.delete_weigh_in.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_weigh_ins_unreadable(app_with_nutrition, mock_garmin_client):
+    """If weigh-ins cannot be read the update still succeeds and nothing is deleted."""
+    mock_garmin_client.connectapi.return_value = dict(_SETTINGS_WITH_WEIGHT)
+    mock_garmin_client.get_daily_weigh_ins.side_effect = Exception("boom")
+
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1800}
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "updated"
+    assert data["side_effect_weigh_ins_removed"] is None
+    mock_garmin_client.delete_weigh_in.assert_not_called()

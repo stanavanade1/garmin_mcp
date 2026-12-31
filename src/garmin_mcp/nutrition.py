@@ -25,6 +25,47 @@ def configure(client):
     garmin_client = client
 
 
+def _weigh_ins_for(date):
+    """Return the day's weigh-in entries (empty list if none or unreadable)."""
+    try:
+        data = garmin_client.get_daily_weigh_ins(date) or {}
+    except Exception:
+        return None
+    entries = data.get("dateWeightList") if isinstance(data, dict) else None
+    if entries is None:
+        return []
+    return entries if isinstance(entries, list) else None
+
+
+def _remove_settings_weigh_in(date, before, starting_weight):
+    """Delete the weigh-in Garmin records as a side effect of a settings write.
+
+    Writing the nutrition settings makes Garmin log the plan's startingWeight
+    as a MANUAL weigh-in for the day.  Only entries that were not there before
+    the write, are MANUAL and equal the plan's starting weight are removed, so
+    real scale readings and weigh-ins the user typed in are never touched.
+    Returns the number removed, or None when it could not be checked.
+    """
+    if before is None or not starting_weight:
+        return None
+    after = _weigh_ins_for(date)
+    if after is None:
+        return None
+    known = {w.get("samplePk") for w in before}
+    removed = 0
+    for w in after:
+        pk = w.get("samplePk")
+        if pk is None or pk in known:
+            continue
+        if w.get("sourceType") != "MANUAL":
+            continue
+        if w.get("weight") is None or abs(w["weight"] - starting_weight) > 0.5:
+            continue
+        garmin_client.delete_weigh_in(pk, date)
+        removed += 1
+    return removed
+
+
 def register_tools(app):
     """Register all nutrition tools with the MCP server app"""
 
@@ -178,12 +219,24 @@ def register_tools(app):
                     micro["micronutrients"] = items
                 return body
 
+            weigh_ins_before = _weigh_ins_for(date)
+
             try:
                 garmin_client.client.put("connectapi", url, json=micro_variant(False), api=True)
             except Exception as first_error:
                 if "micronutrient" not in str(first_error):
                     raise
                 garmin_client.client.put("connectapi", url, json=micro_variant(True), api=True)
+
+            # Garmin logs the plan's startingWeight as a manual weigh-in on every
+            # settings write; take that entry out again so it does not skew the
+            # weight trend.
+            try:
+                removed_weigh_ins = _remove_settings_weigh_in(
+                    date, weigh_ins_before, payload.get("startingWeight")
+                )
+            except Exception:
+                removed_weigh_ins = None
 
             stored = garmin_client.connectapi(url) or {}
             stored_macros = stored.get("macroGoals") or {}
@@ -196,6 +249,7 @@ def register_tools(app):
                 "protein_grams": stored_macros.get("protein"),
                 "weight_goal_target_date": stored.get("targetDate"),
                 "auto_calorie_adjustment": stored.get("autoCalorieAdjustment"),
+                "side_effect_weigh_ins_removed": removed_weigh_ins,
             }, indent=2)
         except Exception as e:
             return f"Error updating nutrition settings: {str(e)}"
