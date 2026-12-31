@@ -153,6 +153,44 @@ def register_tools(app):
             return f"Error deleting weight measurements: {str(e)}"
 
     @app.tool()
+    async def delete_weigh_in_by_timestamp(date: str, timestamp_gmt: int) -> str:
+        """Delete ONE weight measurement, leaving the day's other measurements
+
+        Use this instead of delete_weigh_ins when a day has several
+        measurements (for example a scale reading and a manual entry) and
+        only one of them should go.
+
+        Args:
+            date: Date in YYYY-MM-DD format
+            timestamp_gmt: The measurement's timestamp_gmt, as returned by
+                  get_weigh_ins or get_daily_weigh_ins
+        """
+        try:
+            data = garmin_client.get_daily_weigh_ins(date) or {}
+            matches = [
+                w for w in data.get("dateWeightList", [])
+                if w.get("timestampGMT") == timestamp_gmt
+            ]
+            if len(matches) != 1:
+                return (
+                    f"Found {len(matches)} measurements on {date} with timestamp_gmt "
+                    f"{timestamp_gmt}; nothing deleted."
+                )
+            entry = matches[0]
+            garmin_client.delete_weigh_in(entry["samplePk"], date)
+            return json.dumps({
+                "status": "success",
+                "date": date,
+                "deleted": {
+                    "weight_grams": entry.get("weight"),
+                    "source_type": entry.get("sourceType"),
+                    "timestamp_gmt": entry.get("timestampGMT"),
+                },
+            }, indent=2)
+        except Exception as e:
+            return f"Error deleting weight measurement: {str(e)}"
+
+    @app.tool()
     async def add_weigh_in(weight: float, unit_key: str = "kg") -> str:
         """Add a new weight measurement
 

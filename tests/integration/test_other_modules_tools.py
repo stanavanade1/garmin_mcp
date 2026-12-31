@@ -467,3 +467,37 @@ async def test_get_menstrual_calendar_data_chunking(app_with_womens_health, mock
 
     data = json.loads(result[0][0].text)
     assert data == [MOCK_MENSTRUAL_DATA, second_chunk]
+
+
+@pytest.mark.asyncio
+async def test_delete_weigh_in_by_timestamp_tool(app_with_weight, mock_garmin_client):
+    """Only the measurement with the matching timestamp is deleted"""
+    mock_garmin_client.get_daily_weigh_ins.return_value = {
+        "dateWeightList": [
+            {"samplePk": 11, "weight": 69529.0, "sourceType": "INDEX_SCALE", "timestampGMT": 1000},
+            {"samplePk": 12, "weight": 69000.0, "sourceType": "MANUAL", "timestampGMT": 2000},
+        ]
+    }
+
+    result = await app_with_weight.call_tool(
+        "delete_weigh_in_by_timestamp", {"date": "2024-01-15", "timestamp_gmt": 2000}
+    )
+
+    assert result is not None
+    mock_garmin_client.delete_weigh_in.assert_called_once_with(12, "2024-01-15")
+
+
+@pytest.mark.asyncio
+async def test_delete_weigh_in_by_timestamp_no_match(app_with_weight, mock_garmin_client):
+    """Nothing is deleted when no measurement has that timestamp"""
+    mock_garmin_client.get_daily_weigh_ins.return_value = {
+        "dateWeightList": [
+            {"samplePk": 11, "weight": 69529.0, "sourceType": "INDEX_SCALE", "timestampGMT": 1000},
+        ]
+    }
+
+    await app_with_weight.call_tool(
+        "delete_weigh_in_by_timestamp", {"date": "2024-01-15", "timestamp_gmt": 2000}
+    )
+
+    mock_garmin_client.delete_weigh_in.assert_not_called()
